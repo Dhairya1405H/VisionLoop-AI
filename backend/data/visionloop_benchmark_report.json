@@ -1,0 +1,18 @@
+{
+  "project": "VisionLoop AI",
+  "benchmark_type": "Base Qwen vs LoRA Qwen",
+  "dataset_size": 11,
+  "results": {
+    "base_average_token_f1": 50.0,
+    "lora_average_token_f1": 50.0,
+    "base_exact_matches": 0,
+    "lora_exact_matches": 0,
+    "identical_final_outputs": 11,
+    "improved_outputs": 0,
+    "unchanged_outputs": 11,
+    "declined_outputs": 0,
+    "top_token_changes": 4,
+    "base_average_first_token_confidence": 88.6846,
+    "lora_average_first_token_confidence": 68.4555
+  }
+}

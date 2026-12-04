@@ -1,0 +1,109 @@
+{
+    "project": "VisionLoop AI",
+    "benchmark_type": "Base Qwen vs LoRA Qwen",
+    "created_at": "2026-12-04T10:46:29.441010+00:00",
+    "dataset_size": 11,
+    "results": {
+        "base_average_token_f1": 50.0,
+        "lora_average_token_f1": 50.0,
+        "base_exact_matches": 0,
+        "lora_exact_matches": 0,
+        "identical_final_outputs": 11,
+        "improved_outputs": 0,
+        "unchanged_outputs": 11,
+        "declined_outputs": 0,
+        "top_token_changes": 4,
+        "base_average_first_token_confidence": 88.6846,
+        "lora_average_first_token_confidence": 68.4555
+    },
+    "per_image": [
+        {
+            "Image": "car_001.jpg.webp",
+            "Base Top Token": "The",
+            "LoRA Top Token": "The",
+            "Base Confidence %": 100.0,
+            "LoRA Confidence %": 99.9817,
+            "Max Probability Difference": 0.000182
+        },
+        {
+            "Image": "traffic_signal_001.jpg.webp",
+            "Base Top Token": "In",
+            "LoRA Top Token": "The",
+            "Base Confidence %": 65.8207,
+            "LoRA Confidence %": 77.9593,
+            "Max Probability Difference": 0.532915
+        },
+        {
+            "Image": "furniture_room_001.jpg.webp",
+            "Base Top Token": "The",
+            "LoRA Top Token": "In",
+            "Base Confidence %": 79.3076,
+            "LoRA Confidence %": 36.3093,
+            "Max Probability Difference": 0.501323
+        },
+        {
+            "Image": "street_scene_001.jpg.webp",
+            "Base Top Token": "The",
+            "LoRA Top Token": "The",
+            "Base Confidence %": 98.4093,
+            "LoRA Confidence %": 82.2926,
+            "Max Probability Difference": 0.161168
+        },
+        {
+            "Image": "fruits_001.jpg.webp",
+            "Base Top Token": "The",
+            "LoRA Top Token": "The",
+            "Base Confidence %": 98.5353,
+            "LoRA Confidence %": 71.9615,
+            "Max Probability Difference": 0.265737
+        },
+        {
+            "Image": "animals_001.jpg.webp",
+            "Base Top Token": "The",
+            "LoRA Top Token": "There",
+            "Base Confidence %": 73.0924,
+            "LoRA Confidence %": 29.0623,
+            "Max Probability Difference": 0.528037
+        },
+        {
+            "Image": "car_002.png",
+            "Base Top Token": "The",
+            "LoRA Top Token": "The",
+            "Base Confidence %": 100.0,
+            "LoRA Confidence %": 99.9938,
+            "Max Probability Difference": 6.2e-05
+        },
+        {
+            "Image": "traffic_signal_002.png",
+            "Base Top Token": "In",
+            "LoRA Top Token": "The",
+            "Base Confidence %": 76.6231,
+            "LoRA Confidence %": 75.7513,
+            "Max Probability Difference": 0.555877
+        },
+        {
+            "Image": "furniture_room_002.png",
+            "Base Top Token": "The",
+            "LoRA Top Token": "The",
+            "Base Confidence %": 95.0403,
+            "LoRA Confidence %": 56.4725,
+            "Max Probability Difference": 0.385677
+        },
+        {
+            "Image": "street_scene_002.png",
+            "Base Top Token": "The",
+            "LoRA Top Token": "The",
+            "Base Confidence %": 89.617,
+            "LoRA Confidence %": 63.6411,
+            "Max Probability Difference": 0.259759
+        },
+        {
+            "Image": "fruits_002.png",
+            "Base Top Token": "The",
+            "LoRA Top Token": "The",
+            "Base Confidence %": 99.0853,
+            "LoRA Confidence %": 59.5851,
+            "Max Probability Difference": 0.395003
+        }
+    ]
+}

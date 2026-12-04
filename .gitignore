@@ -1,0 +1,30 @@
+.env
+.env.*
+!.env.example
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+node_modules/
+frontend/dist/
+models/
+outputs/
+
+# Local datasets and training artifacts
+dataset/
+dataset.jsonl
+training/
+*.zip
+
+# Local environment and logs
+*.log
+
+# Backup files
+backend/backups/
+frontend/*.tsbuildinfo
+
+# Private benchmark data
+backend/uploads/
+backend/ground_truth_dataset.json
+backend/evaluation_results.json
