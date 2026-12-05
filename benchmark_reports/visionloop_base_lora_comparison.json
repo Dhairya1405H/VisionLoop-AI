@@ -1,0 +1,37 @@
+[
+  {
+    "question": "How many visible teeth are showing in the man's smile?",
+    "reference": "8 visible teeth are showing in the man's smile.",
+    "base_prediction": "The man is smiling widely, and you can see all of his upper teeth clearly. There are 8 visible teeth showing in his smile.",
+    "lora_prediction": "The man is smiling widely, and you can see all of his upper teeth. There are 8 visible teeth showing in his smile.",
+    "verification_status": "verified"
+  },
+  {
+    "question": "What color is the man's jacket?",
+    "reference": "The man's jacket is black.",
+    "base_prediction": "The man is wearing a dark-colored jacket, likely black or navy blue.",
+    "lora_prediction": "The man is wearing a dark-colored jacket, likely black or navy blue.",
+    "verification_status": "verified"
+  },
+  {
+    "question": "What kind of setting does the black and white checkered backdrop suggest?",
+    "reference": "A man is positioned in front of a black-and-white checkered backdrop.",
+    "base_prediction": "The black and white checkered backdrop suggests a formal or professional setting, often associated with events such as press conferences, award ceremonies, or promotional launches. The checkered pattern is commonly used in media events to create a visually appealing background that contrasts well with the subject, making them stand out. It can also be part of a branded event setup, indicating a specific organization or company's branding.",
+    "lora_prediction": "The black and white checkered backdrop suggests a formal or professional setting, often associated with events such as press conferences, award ceremonies, or promotional launches. The checkered pattern is commonly used in media events to create a visually appealing background that contrasts well with the subject, making them stand out. It can also be part of a branded event setup, indicating a specific organization or company's branding.",
+    "verification_status": "verified"
+  },
+  {
+    "question": "What object is visible near the bottom of the frame?",
+    "reference": "A microphone is  not visible near the bottom-left corner of the frame.",
+    "base_prediction": "Near the bottom of the frame, there appears to be a microphone.",
+    "lora_prediction": "Near the bottom of the frame, there appears to be a microphone.",
+    "verification_status": "verified"
+  },
+  {
+    "question": "Where is the patterned shirt in relation to the dark jacket?",
+    "reference": "The patterned shirt is worn underneath the dark jacket.",
+    "base_prediction": "The patterned shirt is underneath the dark jacket. The patterned shirt is visible at the collar and part of the chest area, while the dark jacket covers most of the upper body.",
+    "lora_prediction": "The patterned shirt is underneath the dark jacket. The patterned shirt is visible at the collar and part of the chest area, while the dark jacket covers most of the upper body.",
+    "verification_status": "verified"
+  }
+]

@@ -221,16 +221,30 @@ class ModelAnswerEvaluationTests(unittest.TestCase):
             (),
             {"text": json.dumps({"score": 85, "explanation": "Mostly correct."})},
         )()
+        overloaded_response = main.genai_errors.ServerError(
+            503,
+            {
+                "error": {
+                    "message": "This model is currently experiencing high demand. "
+                    "Spikes in demand are usually temporary.",
+                }
+            },
+        )
 
         with patch.object(
             main.client.models,
             "generate_content",
-            side_effect=[gemini_response, gemini_response],
-        ):
+            side_effect=[overloaded_response, gemini_response, gemini_response],
+        ) as generate_content, patch.object(main.time, "sleep") as sleep:
             response = self.client.post(f"/evaluate/{self.image_id}")
 
         self.assertEqual(response.status_code, 201)
         self.assertNotIn("evaluated_model_name", response.json())
+        self.assertEqual(generate_content.call_count, 3)
+        self.assertEqual(
+            [call.args[0] for call in sleep.call_args_list],
+            [0.5],
+        )
         self.assertEqual(len(main.read_evaluation_results()), 1)
         history_response = self.client.get(f"/evaluations/{self.image_id}")
         self.assertEqual(history_response.status_code, 200)
@@ -260,12 +274,43 @@ class ModelAnswerEvaluationTests(unittest.TestCase):
             "Semantic answer evaluation failed. Please try again later.",
         )
         self.assertIn("ProviderFailure", captured.output[0])
-        self.assertIn("upstream_status=429", captured.output[0])
+        self.assertIn("upstream_http_status=429", captured.output[0])
         self.assertNotIn("private-key-do-not-log", captured.output[0])
         self.assertEqual(main.read_evaluation_results(), [])
         self.assertEqual(self.dataset_path.read_bytes(), self.dataset_before)
         history_response = self.client.get(f"/evaluations/{self.image_id}")
         self.assertEqual(history_response.status_code, 404)
+
+    def test_persistent_gemini_overload_logs_safe_details_and_is_not_saved(self):
+        overload = main.genai_errors.ServerError(
+            503,
+            {
+                "error": {
+                    "message": "Service is overloaded; api_key=private-key-do-not-log",
+                }
+            },
+        )
+
+        with patch.object(
+            main.client.models, "generate_content", side_effect=overload
+        ) as generate_content, patch.object(main.time, "sleep") as sleep:
+            with self.assertLogs(main.logger, level="ERROR") as captured:
+                response = self.client.post(f"/evaluate/{self.image_id}")
+
+        logged_output = "\n".join(captured.output)
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(
+            response.json()["detail"],
+            "Semantic answer evaluation failed. Please try again later.",
+        )
+        self.assertEqual(generate_content.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
+        self.assertIn("upstream_http_status=503", logged_output)
+        self.assertIn("Service is overloaded", logged_output)
+        self.assertIn("[REDACTED]", logged_output)
+        self.assertNotIn("private-key-do-not-log", logged_output)
+        self.assertEqual(main.read_evaluation_results(), [])
+        self.assertEqual(self.dataset_path.read_bytes(), self.dataset_before)
 
 
 if __name__ == "__main__":
