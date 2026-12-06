@@ -114,8 +114,10 @@ If the project `venv` is not already prepared:
 ```powershell
 py -3.11 -m venv venv
 .\venv\Scripts\Activate.ps1
-python -m pip install fastapi uvicorn google-genai pillow pydantic python-dotenv python-multipart
+python -m pip install -r backend/requirements.txt
 ```
+
+See `.env.example` for all supported environment variables.
 
 ### 3. Prepare the Frontend (PowerShell)
 
@@ -126,7 +128,19 @@ npm.cmd ci
 
 *(Note: Using `npm.cmd` / `npx.cmd` avoids Windows PowerShell `.ps1` execution-policy blocks if script execution is restricted.)*
 
-### 4. Optional Local Ollama Model
+### 4. Optional Supabase Persistence & Private Storage
+
+By default, when `SUPABASE_URL` and `SUPABASE_SECRET_KEY` are unset, the backend automatically falls back to local JSON and image storage under `backend/`.
+
+To persist users, sessions, uploaded datasets, synthetic scenes, append-only review history, evaluation runs, and images in Supabase:
+
+1. Run `backend/migrations/001_initial_schema.sql` in your Supabase SQL Editor. This enables Row Level Security (RLS) on all nine tables (with no permissive browser/anonymous policies), enforces append-only triggers on `synthetic_review_history`, and creates two **private** Storage buckets (`synthetic-images` and `uploaded-images`).
+2. Configure backend-only environment variables in `.env` (local) or your cloud host's secret settings (e.g., Render):
+   - `SUPABASE_URL=https://your-project.supabase.co`
+   - `SUPABASE_SECRET_KEY=your-secret-key`
+3. Never expose `SUPABASE_SECRET_KEY` in `frontend/` code or `VITE_*` variables. All database queries and private Storage image streams are proxied through authenticated FastAPI routes.
+
+### 5. Optional Local Ollama Model
 
 To run local Base Qwen evaluation, ensure Ollama is running and `qwen2.5vl:7b` is pulled:
 
@@ -134,7 +148,7 @@ To run local Base Qwen evaluation, ensure Ollama is running and `qwen2.5vl:7b` i
 ollama pull qwen2.5vl:7b
 ```
 
-### 5. Start the Application
+### 6. Start the Application
 
 Open two PowerShell terminals:
 

@@ -14,6 +14,11 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from backend.supabase_storage import (
+    is_supabase_enabled,
+    sb_insert_synthetic_evaluation_run,
+    sb_read_synthetic_evaluation_runs,
+)
 from backend.synthetic_industrial_safety import (
     SyntheticApprovedReference,
     SyntheticQuestion,
@@ -1160,6 +1165,11 @@ def run_synthetic_evaluation(
 
 
 def read_synthetic_evaluation_runs(storage_path: Path) -> list[SyntheticEvaluationRun]:
+    if is_supabase_enabled():
+        return [
+            SyntheticEvaluationRun.model_validate(item)
+            for item in sb_read_synthetic_evaluation_runs()
+        ]
     if not storage_path.exists():
         return []
     raw = json.loads(storage_path.read_text(encoding="utf-8"))
@@ -1172,6 +1182,9 @@ def append_synthetic_evaluation_run(
     storage_path: Path,
     run: SyntheticEvaluationRun,
 ) -> SyntheticEvaluationRun:
+    if is_supabase_enabled():
+        sb_insert_synthetic_evaluation_run(run.model_dump(mode="json"))
+        return run
     storage_path.parent.mkdir(parents=True, exist_ok=True)
     existing = read_synthetic_evaluation_runs(storage_path)
     updated = [run, *existing]

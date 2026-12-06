@@ -83,6 +83,18 @@ from backend.synthetic_road_traffic import (
     load_road_traffic_scene,
     save_road_traffic_scene_metadata,
 )
+from backend.supabase_storage import (
+    SupabaseStorageError,
+    is_supabase_enabled,
+    sb_delete_dataset_image,
+    sb_download_dataset_image,
+    sb_read_benchmark_report,
+    sb_read_dataset_evaluations,
+    sb_read_dataset_records,
+    sb_upload_dataset_image,
+    sb_upsert_dataset_evaluations,
+    sb_upsert_dataset_records,
+)
 from backend.synthetic_evaluation import (
     AIVerifyReferenceResponse,
     EvaluationRunNotFoundError,
@@ -113,9 +125,25 @@ app = FastAPI(
         "Evaluations compare generated answers with verified references and do not imply model improvement."
     ),
 )
+_extra_cors_origins = [
+    origin.strip().rstrip("/")
+    for origin in os.getenv("VISIONLOOP_CORS_ORIGINS", "").split(",")
+    if origin.strip()
+]
+_cors_origins = list(
+    dict.fromkeys(
+        [
+            "http://127.0.0.1:5173",
+            "http://localhost:5173",
+            "https://dhairya1405h.github.io",
+            *_extra_cors_origins,
+        ]
+    )
+)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
+    allow_origins=_cors_origins,
     allow_methods=["GET", "POST", "PUT", "PATCH", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization"],
 )
@@ -621,6 +649,15 @@ class OllamaModelStatusResponse(BaseModel):
 
 
 def read_dataset_records() -> list[DatasetRecord]:
+    if is_supabase_enabled():
+        try:
+            return [DatasetRecord.model_validate(item) for item in sb_read_dataset_records()]
+        except (SupabaseStorageError, ValidationError, ValueError) as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Dataset storage could not be read.",
+            ) from exc
+
     if not DATASET_STORAGE_PATH.exists():
         return []
 
@@ -637,6 +674,16 @@ def read_dataset_records() -> list[DatasetRecord]:
 
 
 def write_dataset_records(records: list[DatasetRecord]) -> None:
+    if is_supabase_enabled():
+        try:
+            sb_upsert_dataset_records([record.model_dump(mode="json") for record in records])
+            return
+        except SupabaseStorageError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Dataset storage could not be updated.",
+            ) from exc
+
     temporary_path = DATASET_STORAGE_PATH.with_name(
         f"{DATASET_STORAGE_PATH.name}.{uuid4().hex}.tmp"
     )
@@ -775,6 +822,15 @@ def evaluate_semantic_match(
 
 
 def read_evaluation_results() -> list[EvaluationResult]:
+    if is_supabase_enabled():
+        try:
+            return [EvaluationResult.model_validate(item) for item in sb_read_dataset_evaluations()]
+        except (SupabaseStorageError, ValidationError, ValueError) as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Evaluation storage could not be read.",
+            ) from exc
+
     if not EVALUATION_STORAGE_PATH.exists():
         return []
 
@@ -791,6 +847,16 @@ def read_evaluation_results() -> list[EvaluationResult]:
 
 
 def write_evaluation_results(results: list[EvaluationResult]) -> None:
+    if is_supabase_enabled():
+        try:
+            sb_upsert_dataset_evaluations([result.model_dump(mode="json") for result in results])
+            return
+        except SupabaseStorageError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Evaluation results could not be saved.",
+            ) from exc
+
     temporary_path = EVALUATION_STORAGE_PATH.with_name(
         f"{EVALUATION_STORAGE_PATH.name}.{uuid4().hex}.tmp"
     )
@@ -1619,8 +1685,10 @@ def save_dataset_record(
     )
 
     image_created = False
+    supabase_image_uploaded = False
     try:
-        UPLOADS_DIRECTORY.mkdir(parents=True, exist_ok=True)
+        if not is_supabase_enabled():
+            UPLOADS_DIRECTORY.mkdir(parents=True, exist_ok=True)
         with DATASET_LOCK:
             records = read_dataset_records()
             for existing in records:
@@ -1655,20 +1723,30 @@ def save_dataset_record(
                     response.status_code = 200
                     return existing
 
-            with image_path.open("xb") as image_file:
-                image_created = True
-                image_file.write(image_bytes)
+            if is_supabase_enabled():
+                sb_upload_dataset_image(image_path.name, image_bytes, mime_type)
+                supabase_image_uploaded = True
+            else:
+                with image_path.open("xb") as image_file:
+                    image_created = True
+                    image_file.write(image_bytes)
             records.append(record)
             write_dataset_records(records)
     except HTTPException:
         if image_created:
             with suppress(OSError):
                 image_path.unlink(missing_ok=True)
+        if supabase_image_uploaded:
+            with suppress(Exception):
+                sb_delete_dataset_image(image_path.name)
         raise
-    except OSError as exc:
+    except (OSError, SupabaseStorageError) as exc:
         if image_created:
             with suppress(OSError):
                 image_path.unlink(missing_ok=True)
+        if supabase_image_uploaded:
+            with suppress(Exception):
+                sb_delete_dataset_image(image_path.name)
         raise HTTPException(
             status_code=500,
             detail="Dataset record could not be saved.",
@@ -2543,6 +2621,16 @@ def home():
     description="Return the saved Base Qwen vs LoRA Qwen benchmark report.",
 )
 def get_benchmark_report():
+    if is_supabase_enabled():
+        try:
+            report = sb_read_benchmark_report("visionloop_benchmark_report")
+            if report is not None:
+                return report
+        except SupabaseStorageError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Benchmark report could not be read.",
+            ) from exc
     try:
         return json.loads(BENCHMARK_REPORT_PATH.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
@@ -2567,18 +2655,28 @@ def get_benchmark_report():
     ),
 )
 def get_benchmark_comparison():
-    try:
-        report_data = json.loads(BENCHMARK_COMPARISON_REPORT_PATH.read_text(encoding="utf-8"))
-    except FileNotFoundError as exc:
-        raise HTTPException(
-            status_code=404,
-            detail="Benchmark comparison report not found.",
-        ) from exc
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise HTTPException(
-            status_code=500,
-            detail="Benchmark comparison report could not be read.",
-        ) from exc
+    report_data = None
+    if is_supabase_enabled():
+        try:
+            report_data = sb_read_benchmark_report("visionloop_base_lora_comparison")
+        except SupabaseStorageError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Benchmark comparison report could not be read.",
+            ) from exc
+    if report_data is None:
+        try:
+            report_data = json.loads(BENCHMARK_COMPARISON_REPORT_PATH.read_text(encoding="utf-8"))
+        except FileNotFoundError as exc:
+            raise HTTPException(
+                status_code=404,
+                detail="Benchmark comparison report not found.",
+            ) from exc
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Benchmark comparison report could not be read.",
+            ) from exc
 
     if not isinstance(report_data, list) or not report_data:
         raise HTTPException(
@@ -2631,18 +2729,28 @@ def get_benchmark_comparison():
     ),
 )
 def evaluate_benchmark_comparison_semantics():
-    try:
-        report_data = json.loads(BENCHMARK_COMPARISON_REPORT_PATH.read_text(encoding="utf-8"))
-    except FileNotFoundError as exc:
-        raise HTTPException(
-            status_code=404,
-            detail="Benchmark comparison report not found.",
-        ) from exc
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise HTTPException(
-            status_code=500,
-            detail="Benchmark comparison report could not be read.",
-        ) from exc
+    report_data = None
+    if is_supabase_enabled():
+        try:
+            report_data = sb_read_benchmark_report("visionloop_base_lora_comparison")
+        except SupabaseStorageError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Benchmark comparison report could not be read.",
+            ) from exc
+    if report_data is None:
+        try:
+            report_data = json.loads(BENCHMARK_COMPARISON_REPORT_PATH.read_text(encoding="utf-8"))
+        except FileNotFoundError as exc:
+            raise HTTPException(
+                status_code=404,
+                detail="Benchmark comparison report not found.",
+            ) from exc
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Benchmark comparison report could not be read.",
+            ) from exc
 
     if not isinstance(report_data, list) or not report_data:
         raise HTTPException(
@@ -3215,6 +3323,14 @@ def read_dataset_image(record: DatasetRecord) -> bytes:
     stored_path = Path(record.stored_image_path)
     if stored_path.parent != Path("uploads") or not stored_path.name:
         raise HTTPException(status_code=500, detail="Saved image path is invalid.")
+
+    if is_supabase_enabled():
+        try:
+            return sb_download_dataset_image(stored_path.name)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="Saved image file not found.") from exc
+        except SupabaseStorageError as exc:
+            raise HTTPException(status_code=500, detail="Saved image file could not be read.") from exc
 
     image_path = UPLOADS_DIRECTORY / stored_path.name
     try:

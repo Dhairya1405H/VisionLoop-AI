@@ -12,6 +12,14 @@ from typing import Literal
 from uuid import uuid4
 
 from PIL import Image, ImageDraw, ImageFont
+
+from backend.supabase_storage import (
+    is_supabase_enabled,
+    sb_list_synthetic_scenes,
+    sb_read_synthetic_scene,
+    sb_save_synthetic_scene,
+    sb_save_synthetic_scene_metadata,
+)
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from backend.synthetic_industrial_safety import (
@@ -771,13 +779,30 @@ def generate_road_traffic_dataset(
             batch_id,
             scene_id,
         )
-        for path, contents in ((metadata_path, metadata_bytes), (image_path, image_bytes)):
-            if path.exists() and path.read_bytes() != contents:
-                raise FileExistsError(
-                    f"Existing synthetic output differs from requested scene: {path.name}"
+        if is_supabase_enabled():
+            existing_scene = sb_read_synthetic_scene(
+                "road_traffic_safety", batch_id, scene_id
+            )
+            if existing_scene is not None:
+                if existing_scene.get("image_sha256") != metadata.image_sha256:
+                    raise FileExistsError(
+                        f"Existing synthetic output differs from requested scene: {image_filename}"
+                    )
+            else:
+                sb_save_synthetic_scene(
+                    "road_traffic_safety",
+                    metadata.model_dump(mode="json"),
+                    image_bytes,
+                    ROAD_TRAFFIC_GENERATOR_VERSION,
                 )
-        _write_once(metadata_path, metadata_bytes)
-        _write_once(image_path, image_bytes)
+        else:
+            for path, contents in ((metadata_path, metadata_bytes), (image_path, image_bytes)):
+                if path.exists() and path.read_bytes() != contents:
+                    raise FileExistsError(
+                        f"Existing synthetic output differs from requested scene: {path.name}"
+                    )
+            _write_once(metadata_path, metadata_bytes)
+            _write_once(image_path, image_bytes)
 
         route_base = f"/synthetic-datasets/road-traffic-safety/{batch_id}/{scene_id}"
         scene_results.append(
@@ -802,6 +827,11 @@ def load_road_traffic_scene(
     scene_id: str,
 ) -> RoadTrafficSceneMetadata:
     metadata_path, _ = _safe_scene_paths(output_directory, batch_id, scene_id)
+    if is_supabase_enabled():
+        raw = sb_read_synthetic_scene("road_traffic_safety", batch_id, scene_id)
+        if raw is None:
+            raise FileNotFoundError(f"Synthetic scene not found: {batch_id}/{scene_id}")
+        return RoadTrafficSceneMetadata.model_validate(raw)
     raw = json.loads(metadata_path.read_text(encoding="utf-8"))
     return RoadTrafficSceneMetadata.model_validate(raw)
 
@@ -810,6 +840,13 @@ def save_road_traffic_scene_metadata(
     output_directory: Path,
     metadata: RoadTrafficSceneMetadata,
 ) -> None:
+    if is_supabase_enabled():
+        _safe_scene_paths(output_directory, metadata.batch_id, metadata.scene_id)
+        sb_save_synthetic_scene_metadata(
+            "road_traffic_safety",
+            metadata.model_dump(mode="json"),
+        )
+        return
     metadata_path, _ = _safe_scene_paths(
         output_directory,
         metadata.batch_id,
@@ -835,6 +872,11 @@ def save_road_traffic_scene_metadata(
 
 
 def list_road_traffic_scenes(output_directory: Path) -> list[RoadTrafficSceneMetadata]:
+    if is_supabase_enabled():
+        return [
+            RoadTrafficSceneMetadata.model_validate(item)
+            for item in sb_list_synthetic_scenes("road_traffic_safety")
+        ]
     if not output_directory.exists():
         return []
     scenes = []

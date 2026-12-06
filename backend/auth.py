@@ -15,6 +15,14 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from backend.supabase_storage import (
+    is_supabase_enabled,
+    sb_read_sessions,
+    sb_read_users,
+    sb_sync_sessions,
+    sb_upsert_users,
+)
+
 
 UserRole = Literal["admin", "reviewer"]
 SCRYPT_N = 2**14
@@ -243,6 +251,8 @@ def _atomic_write_json(path: Path, payload: object) -> None:
 
 
 def read_users(users_path: Path) -> list[StoredUser]:
+    if is_supabase_enabled():
+        return [StoredUser.model_validate(item) for item in sb_read_users()]
     if not users_path.exists():
         return []
     raw = json.loads(users_path.read_text(encoding="utf-8"))
@@ -252,24 +262,33 @@ def read_users(users_path: Path) -> list[StoredUser]:
 
 
 def write_users(users_path: Path, users: list[StoredUser]) -> None:
-    _atomic_write_json(users_path, [user.model_dump(mode="json") for user in users])
+    payload = [user.model_dump(mode="json") for user in users]
+    if is_supabase_enabled():
+        sb_upsert_users(payload)
+        return
+    _atomic_write_json(users_path, payload)
 
 
 def read_sessions(sessions_path: Path) -> list[StoredSession]:
+    now = datetime.now(timezone.utc)
+    if is_supabase_enabled():
+        sessions = [StoredSession.model_validate(item) for item in sb_read_sessions()]
+        return [s for s in sessions if s.expires_at > now]
     if not sessions_path.exists():
         return []
     raw = json.loads(sessions_path.read_text(encoding="utf-8"))
     if not isinstance(raw, list):
         raise ValueError("Session storage must be a JSON array.")
-    now = datetime.now(timezone.utc)
     sessions = [StoredSession.model_validate(item) for item in raw]
     return [s for s in sessions if s.expires_at > now]
 
 
 def write_sessions(sessions_path: Path, sessions: list[StoredSession]) -> None:
-    _atomic_write_json(
-        sessions_path, [session.model_dump(mode="json") for session in sessions]
-    )
+    payload = [session.model_dump(mode="json") for session in sessions]
+    if is_supabase_enabled():
+        sb_sync_sessions(payload)
+        return
+    _atomic_write_json(sessions_path, payload)
 
 
 def _to_public(user: StoredUser) -> UserPublic:
