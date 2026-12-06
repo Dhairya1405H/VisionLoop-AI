@@ -1,3 +1,4 @@
+import { normalizeApiBaseUrl } from "./apiBaseUrl";
 import type {
   AIVerifyReferenceResponse,
   AuthStatusResponse,
@@ -31,9 +32,11 @@ import type {
   UpdateUserRequest,
 } from "./types";
 
-export const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8001"
-).replace(/\/$/, "");
+export { normalizeApiBaseUrl };
+
+export const API_BASE_URL = normalizeApiBaseUrl(
+  import.meta.env.VITE_API_BASE_URL,
+);
 
 function safeText(value: unknown): string {
   return typeof value === "string" ? value : "";
