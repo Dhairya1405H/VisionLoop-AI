@@ -1,0 +1,8 @@
+**
+!Dockerfile
+!remote_lora_service/
+!remote_lora_service/app.py
+!remote_lora_service/README.md
+!remote_lora_service/requirements.txt
+!models/
+!models/VisionLoop-LoRA-Adapter-Trained.zip.zip

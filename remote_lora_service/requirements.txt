@@ -1,0 +1,8 @@
+fastapi==0.165.1
+uvicorn[standard]==0.55.0
+transformers==5.25.1
+peft==0.22.0
+accelerate==1.16.0
+safetensors==0.8.0
+Pillow==13.0.0
+pydantic==2.14.4

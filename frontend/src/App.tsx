@@ -15,6 +15,7 @@ import {
   History,
   LayoutDashboard,
   LoaderCircle,
+  LogOut,
   Menu,
   Plus,
   RefreshCw,
@@ -24,10 +25,14 @@ import {
   Sparkles,
   Trophy,
   Upload,
+  Users,
   Wifi,
   X,
   Zap,
 } from "lucide-react";
+import SyntheticReferenceReview from "./SyntheticReferenceReview";
+import ModelEvaluation from "./ModelEvaluation";
+import { AuthScreen, UserManagementModal } from "./AuthGate";
 import {
   API_BASE_URL,
   approveProposedReferences,
@@ -35,17 +40,21 @@ import {
   evaluateBenchmarkSemantics,
   evaluateDatasetRecord,
   evaluateProvisionalModels,
+  getAuthStatus,
   getBenchmarkComparison,
   getBenchmarkReport,
   getDataset,
   getDatasetImageUrl,
   getEvaluations,
   getOllamaModelStatus,
+  logoutUser,
   saveDatasetRecord,
+  setStoredAuthToken,
   updateReferenceAnswers,
   verifyReferenceAnswers,
 } from "./api";
 import type {
+  AuthUser,
   AutoAnalyzeResult,
   BenchmarkComparisonResponse,
   BenchmarkReport,
@@ -57,7 +66,7 @@ import type {
   ProvisionalModelResult,
 } from "./types";
 
-type Page = "Dashboard" | "Image Dataset" | "Benchmark Results" | "Model Comparison" | "Evaluation History";
+type Page = "Dashboard" | "Image Dataset" | "Synthetic Review" | "Model Evaluation" | "Benchmark Results" | "Model Comparison" | "Evaluation History";
 type LoadState = "loading" | "ready" | "error";
 type UploadWorkflowState = "idle" | "analyzing" | "saving" | "evaluating" | "complete" | "partial" | "error";
 type UploadFailureStage = "analysis" | "saving" | "evaluation";
@@ -85,6 +94,8 @@ const SUPPORTED_IMAGE_TYPES: Record<string, string[]> = {
 const navigation: Array<{ label: Page; icon: typeof LayoutDashboard }> = [
   { label: "Dashboard", icon: LayoutDashboard },
   { label: "Image Dataset", icon: Database },
+  { label: "Synthetic Review", icon: ShieldCheck },
+  { label: "Model Evaluation", icon: BarChart3 },
   { label: "Benchmark Results", icon: Trophy },
   { label: "Model Comparison", icon: GitCompareArrows },
   { label: "Evaluation History", icon: History },
@@ -729,6 +740,11 @@ function App() {
   const [busyAction, setBusyAction] = useState("");
   const [actionMessage, setActionMessage] = useState("");
   const [actionError, setActionError] = useState("");
+  const [authChecking, setAuthChecking] = useState(true);
+  const [setupRequired, setSetupRequired] = useState(false);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authError, setAuthError] = useState("");
+  const [userModalOpen, setUserModalOpen] = useState(false);
 
   const selectedRecord = records.find((record) => record.image_id === selectedId) ?? null;
   const pendingProposalCategories = selectedRecord?.questions
@@ -875,16 +891,55 @@ function App() {
     }
   }
 
+  async function restoreAuthSession() {
+    setAuthChecking(true);
+    setAuthError("");
+    try {
+      const status = await getAuthStatus();
+      setSetupRequired(status.setup_required);
+      if (status.authenticated && status.user) {
+        setAuthUser(status.user);
+      } else {
+        setStoredAuthToken(null);
+        setAuthUser(null);
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : "Could not check authentication status.");
+    } finally {
+      setAuthChecking(false);
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await logoutUser();
+    } catch {
+      // Clear local session even if server session already expired.
+    }
+    setStoredAuthToken(null);
+    setAuthUser(null);
+    setUserModalOpen(false);
+  }
+
   useEffect(() => {
+    void restoreAuthSession();
+  }, []);
+
+  useEffect(() => {
+    if (!authUser) return;
     void loadReport();
     void loadDataset();
-  }, []);
+  }, [authUser?.user_id]);
 
   useEffect(() => {
     if (page === "Model Comparison") {
       void loadOllamaModelStatus();
-      void loadComparison();
-      void loadSemanticEvaluation();
+      if (comparisonState !== "ready") {
+        void loadComparison();
+      }
+      if (semanticState !== "ready") {
+        void loadSemanticEvaluation();
+      }
     }
   }, [page]);
 
@@ -2207,6 +2262,10 @@ function App() {
   function renderContent() {
     if (page === "Dashboard") return renderDashboard();
     if (page === "Image Dataset") return renderDataset();
+    if (page === "Synthetic Review" && authUser) {
+      return <SyntheticReferenceReview currentUser={authUser} />;
+    }
+    if (page === "Model Evaluation") return <ModelEvaluation />;
     if (page === "Benchmark Results") return renderBenchmarkResults();
     if (page === "Model Comparison") return renderModelComparison();
     return renderHistory();
@@ -2215,10 +2274,57 @@ function App() {
   const pageDescriptions: Record<Page, string> = {
     Dashboard: "A clear view of your model benchmark and image evaluation workspace.",
     "Image Dataset": "Upload images for automatic analysis, saving, and provisional model evaluation.",
+    "Synthetic Review": "Review Industrial Safety and Road Traffic Safety references against visible image evidence.",
+    "Model Evaluation": "Run reproducible multimodal evaluations against approved synthetic references.",
     "Benchmark Results": "Review aggregate benchmark metrics and saved per-image evaluation details.",
     "Model Comparison": "Review strict exact matches and local semantic evaluation.",
     "Evaluation History": "Inspect saved per-image evaluations and expandable question-level results.",
   };
+
+  if (authChecking) {
+    return (
+      <div className="auth-shell">
+        <section className="panel auth-card">
+          <StateMessage
+            icon="loading"
+            title="Checking session"
+            message="Verifying VisionLoop AI authentication status…"
+          />
+        </section>
+      </div>
+    );
+  }
+
+  if (authError) {
+    return (
+      <div className="auth-shell">
+        <section className="panel auth-card">
+          <StateMessage
+            icon="error"
+            title="Authentication service unavailable"
+            message={authError}
+            action={
+              <button className="text-button" onClick={() => void restoreAuthSession()}>
+                <RefreshCw size={14} /> Retry
+              </button>
+            }
+          />
+        </section>
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return (
+      <AuthScreen
+        setupRequired={setupRequired}
+        onAuthenticated={(user) => {
+          setSetupRequired(false);
+          setAuthUser(user);
+        }}
+      />
+    );
+  }
 
   return (
     <div className="app-shell">
@@ -2242,6 +2348,34 @@ function App() {
           ))}
         </nav>
         <div className="sidebar-bottom">
+          <div className="connection-card auth-user-card">
+            <div className="connection-title">
+              <ShieldCheck size={15} />
+              <span>{authUser.display_name}</span>
+              <span className={`status-pill ${authUser.role === "admin" ? "status-approved" : "status-pending"}`}>
+                {authUser.role}
+              </span>
+            </div>
+            <p>@{authUser.username}</p>
+            <div className="auth-user-actions">
+              {authUser.role === "admin" && (
+                <button
+                  type="button"
+                  className="secondary-button eval-export-button"
+                  onClick={() => setUserModalOpen(true)}
+                >
+                  <Users size={13} /> Users
+                </button>
+              )}
+              <button
+                type="button"
+                className="secondary-button eval-export-button"
+                onClick={() => void handleLogout()}
+              >
+                <LogOut size={13} /> Logout
+              </button>
+            </div>
+          </div>
           <div className="connection-card">
             <div className="connection-title"><Wifi size={15} /><span>API connection</span><i /></div>
             <p>{reportState === "ready" && datasetState === "ready" ? "Backend is responding" : connectionIssue ? "Connection issue" : "Checking backend…"}</p>
@@ -2275,6 +2409,12 @@ function App() {
       {actionMessage && page !== "Image Dataset" && <div className="toast success-toast"><CheckCircle2 size={16} />{actionMessage}<button aria-label="Dismiss" onClick={() => setActionMessage("")}><X size={14} /></button></div>}
       {actionError && page !== "Image Dataset" && <div className="toast error-toast"><AlertCircle size={16} />{actionError}<button aria-label="Dismiss" onClick={() => setActionError("")}><X size={14} /></button></div>}
       {previewRecord && <ImageLightbox record={previewRecord} onClose={() => setPreviewRecord(null)} />}
+      {userModalOpen && authUser.role === "admin" && (
+        <UserManagementModal
+          currentUser={authUser}
+          onClose={() => setUserModalOpen(false)}
+        />
+      )}
     </div>
   );
 }

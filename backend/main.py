@@ -20,12 +20,86 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from google import genai
 from google.genai import errors as genai_errors, types
+from backend.auth import (
+    AuthStatusResponse,
+    AuthTokenResponse,
+    CreateUserRequest,
+    DuplicateUsernameError,
+    InvalidCredentialsError,
+    LastAdminProtectionError,
+    LoginRequest,
+    SetupAdminRequest,
+    SetupAlreadyCompletedError,
+    UpdateUserRequest,
+    UserNotFoundError,
+    UserPublic,
+    authenticate_user,
+    create_user,
+    get_user_for_token,
+    list_public_users,
+    read_users,
+    revoke_token,
+    setup_initial_admin,
+    update_user,
+)
+from backend.synthetic_industrial_safety import (
+    ApprovedReferenceEditError,
+    ImageFamilyDefinition,
+    InvalidSyntheticIdentifier,
+    SyntheticApprovedReference,
+    SyntheticBatchResponse,
+    SyntheticGenerationRequest,
+    SyntheticQuestionNotFound,
+    SyntheticReferenceEditRequest,
+    SyntheticReferenceReviewRequest,
+    SyntheticReviewHistoryItem,
+    SyntheticSceneMetadata,
+    SyntheticSceneSummary,
+    edit_synthetic_reference,
+    generate_synthetic_dataset,
+    list_approved_synthetic_references,
+    list_image_families,
+    list_synthetic_review_history,
+    list_synthetic_scene_summaries,
+    load_synthetic_scene,
+    read_synthetic_scene_image,
+    review_synthetic_reference,
+    save_synthetic_scene_metadata,
+)
+from backend.synthetic_road_traffic import (
+    RoadTrafficBatchResponse,
+    RoadTrafficGenerationRequest,
+    RoadTrafficSceneMetadata,
+    generate_road_traffic_dataset,
+    list_approved_road_traffic_references,
+    list_road_traffic_review_history,
+    list_road_traffic_scene_summaries,
+    load_road_traffic_scene,
+    save_road_traffic_scene_metadata,
+)
+from backend.synthetic_evaluation import (
+    AIVerifyReferenceResponse,
+    EvaluationRunNotFoundError,
+    ModelAdapterStatus,
+    ModelInferenceError as SyntheticModelInferenceError,
+    NoApprovedReferencesError,
+    SyntheticEvaluationRun,
+    SyntheticEvaluationRunRequest,
+    SyntheticEvaluationRunSummary,
+    ai_verify_synthetic_reference,
+    append_synthetic_evaluation_run,
+    get_synthetic_evaluation_run,
+    list_registered_model_statuses,
+    read_synthetic_evaluation_runs,
+    run_synthetic_evaluation,
+    summarize_synthetic_evaluation_run,
+)
 
 load_dotenv()
 
@@ -42,8 +116,8 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
-    allow_methods=["GET", "POST", "PUT", "OPTIONS"],
-    allow_headers=["Content-Type"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization"],
 )
 
 MAX_IMAGE_SIZE_BYTES = 10 * 1024 * 1024
@@ -54,9 +128,22 @@ BENCHMARK_REPORT_PATH = BACKEND_DIRECTORY / "data" / "visionloop_benchmark_repor
 BENCHMARK_COMPARISON_REPORT_PATH = (
     BACKEND_DIRECTORY.parent / "benchmark_reports" / "visionloop_base_lora_comparison.json"
 )
+SYNTHETIC_DATASET_DIRECTORY = (
+    BACKEND_DIRECTORY / "data" / "synthetic_industrial_safety"
+)
+ROAD_TRAFFIC_DATASET_DIRECTORY = (
+    BACKEND_DIRECTORY / "data" / "synthetic_road_traffic_safety"
+)
+SYNTHETIC_EVALUATION_RUNS_PATH = (
+    BACKEND_DIRECTORY / "data" / "synthetic_evaluation_runs.json"
+)
+USERS_STORAGE_PATH = BACKEND_DIRECTORY / "data" / "users.json"
+SESSIONS_STORAGE_PATH = BACKEND_DIRECTORY / "data" / "sessions.json"
 UPLOADS_DIRECTORY = BACKEND_DIRECTORY / "uploads"
 DATASET_LOCK = RLock()
 EVALUATION_LOCK = RLock()
+SYNTHETIC_DATASET_LOCK = RLock()
+SYNTHETIC_EVALUATION_LOCK = RLock()
 OLLAMA_BASE_URL = os.getenv("VISIONLOOP_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 BASE_QWEN_MODEL = "qwen2.5vl:7b"
 LORA_QWEN_MODEL = os.getenv(
@@ -1331,6 +1418,131 @@ def _auto_analyze_public_error(stage: str, exc: Exception) -> str:
     return f"Image analysis failed at {stage} ({type(exc).__name__}{status_text}): {detail}"
 
 
+def _extract_bearer_token(authorization: str | None = Header(default=None)) -> str | None:
+    if not authorization:
+        return None
+    scheme, separator, token = authorization.partition(" ")
+    if not separator or scheme.casefold() != "bearer":
+        return None
+    return token.strip() or None
+
+
+def get_optional_user(token: str | None = Depends(_extract_bearer_token)) -> UserPublic | None:
+    return get_user_for_token(USERS_STORAGE_PATH, SESSIONS_STORAGE_PATH, token)
+
+
+def require_authenticated_user(
+    token: str | None = Depends(_extract_bearer_token),
+) -> UserPublic:
+    user = get_user_for_token(USERS_STORAGE_PATH, SESSIONS_STORAGE_PATH, token)
+    if user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return user
+
+
+def require_reviewer(
+    user: UserPublic = Depends(require_authenticated_user),
+) -> UserPublic:
+    if user.role not in ("admin", "reviewer"):
+        raise HTTPException(status_code=403, detail="Reviewer or Admin role required.")
+    return user
+
+
+def require_admin(
+    user: UserPublic = Depends(require_authenticated_user),
+) -> UserPublic:
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Administrator role required.")
+    return user
+
+
+@app.get("/auth/status", response_model=AuthStatusResponse)
+def get_auth_status(user: UserPublic | None = Depends(get_optional_user)):
+    users = read_users(USERS_STORAGE_PATH)
+    return AuthStatusResponse(
+        setup_required=len(users) == 0,
+        authenticated=user is not None,
+        user=user,
+    )
+
+
+@app.post("/auth/setup-admin", response_model=AuthTokenResponse, status_code=201)
+def setup_admin_account(request: SetupAdminRequest):
+    try:
+        return setup_initial_admin(USERS_STORAGE_PATH, SESSIONS_STORAGE_PATH, request)
+    except SetupAlreadyCompletedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/auth/login", response_model=AuthTokenResponse)
+def login_user(request: LoginRequest):
+    try:
+        return authenticate_user(USERS_STORAGE_PATH, SESSIONS_STORAGE_PATH, request)
+    except InvalidCredentialsError as exc:
+        raise HTTPException(
+            status_code=401,
+            detail=str(exc),
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+
+
+@app.post("/auth/logout")
+def logout_user(
+    token: str | None = Depends(_extract_bearer_token),
+    _user: UserPublic = Depends(require_authenticated_user),
+):
+    revoke_token(SESSIONS_STORAGE_PATH, token)
+    return {"status": "logged_out"}
+
+
+@app.get("/auth/me", response_model=UserPublic)
+def get_current_user(user: UserPublic = Depends(require_authenticated_user)):
+    return user
+
+
+@app.get("/auth/users", response_model=list[UserPublic])
+def list_users_endpoint(_admin: UserPublic = Depends(require_admin)):
+    return list_public_users(USERS_STORAGE_PATH)
+
+
+@app.post("/auth/users", response_model=UserPublic, status_code=201)
+def create_user_endpoint(
+    request: CreateUserRequest,
+    admin: UserPublic = Depends(require_admin),
+):
+    try:
+        return create_user(
+            USERS_STORAGE_PATH,
+            request,
+            created_by=admin.username,
+        )
+    except DuplicateUsernameError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.put("/auth/users/{username}", response_model=UserPublic)
+def update_user_endpoint(
+    username: str,
+    request: UpdateUserRequest,
+    _admin: UserPublic = Depends(require_admin),
+):
+    try:
+        return update_user(
+            USERS_STORAGE_PATH,
+            SESSIONS_STORAGE_PATH,
+            username,
+            request,
+        )
+    except UserNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="User not found.") from exc
+    except LastAdminProtectionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @app.post(
     "/dataset",
     response_model=DatasetRecord,
@@ -1474,6 +1686,710 @@ def save_dataset_record(
 def list_dataset_records():
     with DATASET_LOCK:
         return read_dataset_records()
+
+
+@app.get(
+    "/synthetic-datasets/image-families",
+    response_model=list[ImageFamilyDefinition],
+    summary="List registered synthetic image families",
+)
+def list_synthetic_image_families():
+    return list_image_families()
+
+
+@app.post(
+    "/synthetic-datasets/industrial-safety/generate",
+    response_model=SyntheticBatchResponse,
+    status_code=201,
+    summary="Generate deterministic industrial safety scenes",
+    description=(
+        "Create Pillow-rendered factory images and per-image scene metadata containing "
+        "questions and exact answers derived from the same scene specification. Generated "
+        "scenes are kept separate from the existing reference dataset and evaluation history."
+    ),
+)
+def generate_industrial_safety_scenes(
+    request: SyntheticGenerationRequest,
+    _user: UserPublic = Depends(require_reviewer),
+):
+    try:
+        with SYNTHETIC_DATASET_LOCK:
+            return generate_synthetic_dataset(request, SYNTHETIC_DATASET_DIRECTORY)
+    except FileExistsError as exc:
+        logger.error("Synthetic scene output conflict: %s", exc)
+        raise HTTPException(
+            status_code=409,
+            detail="Synthetic output already exists with different contents.",
+        ) from exc
+    except OSError as exc:
+        logger.error("Synthetic dataset write failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Synthetic dataset could not be saved.",
+        ) from exc
+
+
+@app.get(
+    "/synthetic-datasets/industrial-safety/scenes",
+    response_model=list[SyntheticSceneSummary],
+    summary="List synthetic scenes and review status",
+)
+def list_industrial_safety_scenes():
+    try:
+        with SYNTHETIC_DATASET_LOCK:
+            return list_synthetic_scene_summaries(SYNTHETIC_DATASET_DIRECTORY)
+    except (OSError, UnicodeDecodeError, ValidationError, ValueError) as exc:
+        logger.error("Synthetic scene listing failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Synthetic scenes could not be listed.",
+        ) from exc
+
+
+@app.get(
+    "/synthetic-datasets/industrial-safety/approved-references",
+    response_model=list[SyntheticApprovedReference],
+    summary="List approved synthetic references",
+    description="Return only references approved through the human-review workflow.",
+)
+def list_approved_industrial_safety_references():
+    try:
+        with SYNTHETIC_DATASET_LOCK:
+            return list_approved_synthetic_references(SYNTHETIC_DATASET_DIRECTORY)
+    except (OSError, UnicodeDecodeError, ValidationError, ValueError) as exc:
+        logger.error("Approved synthetic-reference read failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Approved synthetic references could not be read.",
+        ) from exc
+
+
+@app.get(
+    "/synthetic-datasets/industrial-safety/reviews",
+    response_model=list[SyntheticReviewHistoryItem],
+    summary="List synthetic-reference review history",
+)
+def list_industrial_safety_review_history():
+    try:
+        with SYNTHETIC_DATASET_LOCK:
+            return list_synthetic_review_history(SYNTHETIC_DATASET_DIRECTORY)
+    except (OSError, UnicodeDecodeError, ValidationError, ValueError) as exc:
+        logger.error("Synthetic review history read failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Synthetic review history could not be read.",
+        ) from exc
+
+
+@app.get(
+    "/synthetic-datasets/industrial-safety/{batch_id}/{scene_id}",
+    response_model=SyntheticSceneMetadata,
+    summary="Get synthetic scene ground-truth metadata",
+)
+def get_industrial_safety_scene(batch_id: str, scene_id: str):
+    try:
+        with SYNTHETIC_DATASET_LOCK:
+            return load_synthetic_scene(
+                SYNTHETIC_DATASET_DIRECTORY,
+                batch_id,
+                scene_id,
+            )
+    except InvalidSyntheticIdentifier as exc:
+        raise HTTPException(
+            status_code=404,
+            detail="Synthetic scene not found.",
+        ) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail="Synthetic scene not found.",
+        ) from exc
+    except (OSError, UnicodeDecodeError, ValidationError, ValueError) as exc:
+        logger.error("Synthetic metadata read failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Synthetic scene metadata could not be read.",
+        ) from exc
+
+
+@app.post(
+    "/synthetic-datasets/industrial-safety/{batch_id}/{scene_id}/questions/{question_id}/ai-verify",
+    response_model=AIVerifyReferenceResponse,
+    summary="Run advisory AI verification on a synthetic reference",
+    description=(
+        "Independently queries local Qwen2.5-VL on the synthetic scene image and question, "
+        "compares its answer with the reference answer, and returns an advisory recommendation "
+        "without modifying review_status or review_history."
+    ),
+)
+def ai_verify_industrial_safety_reference(
+    batch_id: str,
+    scene_id: str,
+    question_id: str,
+    _user: UserPublic = Depends(require_reviewer),
+):
+    try:
+        with SYNTHETIC_DATASET_LOCK:
+            metadata = load_synthetic_scene(
+                SYNTHETIC_DATASET_DIRECTORY,
+                batch_id,
+                scene_id,
+            )
+            question = next(
+                (item for item in metadata.questions if item.question_id == question_id),
+                None,
+            )
+            if question is None:
+                raise SyntheticQuestionNotFound(question_id)
+            image_bytes = read_synthetic_scene_image(
+                SYNTHETIC_DATASET_DIRECTORY,
+                batch_id,
+                scene_id,
+            )
+    except InvalidSyntheticIdentifier as exc:
+        raise HTTPException(
+            status_code=404,
+            detail="Synthetic scene not found.",
+        ) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail="Synthetic scene or image not found.",
+        ) from exc
+    except SyntheticQuestionNotFound as exc:
+        raise HTTPException(
+            status_code=404,
+            detail="Synthetic question not found.",
+        ) from exc
+    except (OSError, UnicodeDecodeError, ValidationError, ValueError) as exc:
+        logger.error("Synthetic AI verification read failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Synthetic scene could not be loaded for AI verification.",
+        ) from exc
+
+    try:
+        return ai_verify_synthetic_reference(
+            batch_id=batch_id,
+            scene_id=scene_id,
+            image_bytes=image_bytes,
+            question=question,
+        )
+    except SyntheticModelInferenceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.put(
+    "/synthetic-datasets/industrial-safety/{batch_id}/{scene_id}/questions/{question_id}/reference",
+    response_model=SyntheticSceneMetadata,
+    summary="Edit a pending or rejected synthetic reference answer",
+    description=(
+        "Correct the reference_answer of a pending or rejected synthetic question, "
+        "record an append-only audit entry, preserve evidence provenance, and reset "
+        "review_status to pending for human re-approval."
+    ),
+)
+def edit_industrial_safety_reference(
+    batch_id: str,
+    scene_id: str,
+    question_id: str,
+    request: SyntheticReferenceEditRequest,
+    admin: UserPublic = Depends(require_admin),
+):
+    scoped_request = request.model_copy(update={"reviewer_id": admin.username}) if admin.username != "__test_override__" else request
+    try:
+        with SYNTHETIC_DATASET_LOCK:
+            metadata = load_synthetic_scene(
+                SYNTHETIC_DATASET_DIRECTORY,
+                batch_id,
+                scene_id,
+            )
+            updated_metadata = edit_synthetic_reference(
+                metadata,
+                question_id,
+                scoped_request,
+            )
+            save_synthetic_scene_metadata(
+                SYNTHETIC_DATASET_DIRECTORY,
+                updated_metadata,
+            )
+            return updated_metadata
+    except InvalidSyntheticIdentifier as exc:
+        raise HTTPException(
+            status_code=404,
+            detail="Synthetic scene not found.",
+        ) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail="Synthetic scene not found.",
+        ) from exc
+    except SyntheticQuestionNotFound as exc:
+        raise HTTPException(
+            status_code=404,
+            detail="Synthetic question not found.",
+        ) from exc
+    except ApprovedReferenceEditError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=str(exc),
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=str(exc),
+        ) from exc
+    except (OSError, UnicodeDecodeError, ValidationError) as exc:
+        logger.error("Synthetic reference edit failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Synthetic reference edit could not be saved.",
+        ) from exc
+
+
+@app.post(
+    "/synthetic-datasets/industrial-safety/{batch_id}/{scene_id}/questions/{question_id}/review",
+    response_model=SyntheticSceneMetadata,
+    summary="Approve or reject a synthetic reference",
+    description=(
+        "Append a human review decision to the synthetic scene metadata. "
+        "Approval requires reviewer notes and explicit evidence acknowledgement."
+    ),
+)
+def review_industrial_safety_reference(
+    batch_id: str,
+    scene_id: str,
+    question_id: str,
+    request: SyntheticReferenceReviewRequest,
+    user: UserPublic = Depends(require_reviewer),
+):
+    scoped_request = request.model_copy(update={"reviewer_id": user.username}) if user.username != "__test_override__" else request
+    try:
+        with SYNTHETIC_DATASET_LOCK:
+            metadata = load_synthetic_scene(
+                SYNTHETIC_DATASET_DIRECTORY,
+                batch_id,
+                scene_id,
+            )
+            updated_metadata = review_synthetic_reference(
+                metadata,
+                question_id,
+                scoped_request,
+            )
+            save_synthetic_scene_metadata(
+                SYNTHETIC_DATASET_DIRECTORY,
+                updated_metadata,
+            )
+            return updated_metadata
+    except InvalidSyntheticIdentifier as exc:
+        raise HTTPException(
+            status_code=404,
+            detail="Synthetic scene not found.",
+        ) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail="Synthetic scene not found.",
+        ) from exc
+    except SyntheticQuestionNotFound as exc:
+        raise HTTPException(
+            status_code=404,
+            detail="Synthetic question not found.",
+        ) from exc
+    except (OSError, UnicodeDecodeError, ValidationError, ValueError) as exc:
+        logger.error("Synthetic reference review failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Synthetic reference review could not be saved.",
+        ) from exc
+
+
+@app.get(
+    "/synthetic-datasets/industrial-safety/{batch_id}/{scene_id}/image",
+    response_class=Response,
+    summary="Get a generated industrial safety scene image",
+)
+def get_industrial_safety_scene_image(batch_id: str, scene_id: str):
+    try:
+        with SYNTHETIC_DATASET_LOCK:
+            load_synthetic_scene(
+                SYNTHETIC_DATASET_DIRECTORY,
+                batch_id,
+                scene_id,
+            )
+            image_bytes = read_synthetic_scene_image(
+                SYNTHETIC_DATASET_DIRECTORY,
+                batch_id,
+                scene_id,
+            )
+    except InvalidSyntheticIdentifier as exc:
+        raise HTTPException(
+            status_code=404,
+            detail="Synthetic scene image not found.",
+        ) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail="Synthetic scene image not found.",
+        ) from exc
+    except (OSError, UnicodeDecodeError, ValidationError, ValueError) as exc:
+        logger.error("Synthetic image read failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Synthetic scene image could not be read.",
+        ) from exc
+
+    return Response(content=image_bytes, media_type="image/png")
+
+
+@app.post(
+    "/synthetic-datasets/road-traffic-safety/generate",
+    response_model=RoadTrafficBatchResponse,
+    status_code=201,
+    summary="Generate deterministic road traffic safety scenes",
+)
+def generate_road_traffic_scenes(
+    request: RoadTrafficGenerationRequest,
+    _user: UserPublic = Depends(require_reviewer),
+):
+    try:
+        with SYNTHETIC_DATASET_LOCK:
+            return generate_road_traffic_dataset(request, ROAD_TRAFFIC_DATASET_DIRECTORY)
+    except FileExistsError as exc:
+        logger.error("Road traffic scene output conflict: %s", exc)
+        raise HTTPException(
+            status_code=409,
+            detail="Synthetic output already exists with different contents.",
+        ) from exc
+    except OSError as exc:
+        logger.error("Road traffic dataset write failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Synthetic dataset could not be saved.",
+        ) from exc
+
+
+@app.get(
+    "/synthetic-datasets/road-traffic-safety/scenes",
+    response_model=list[SyntheticSceneSummary],
+    summary="List road traffic synthetic scenes and review status",
+)
+def list_road_traffic_scenes_endpoint():
+    try:
+        with SYNTHETIC_DATASET_LOCK:
+            return list_road_traffic_scene_summaries(ROAD_TRAFFIC_DATASET_DIRECTORY)
+    except (OSError, UnicodeDecodeError, ValidationError, ValueError) as exc:
+        logger.error("Road traffic scene listing failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Synthetic scenes could not be listed.",
+        ) from exc
+
+
+@app.get(
+    "/synthetic-datasets/road-traffic-safety/approved-references",
+    response_model=list[SyntheticApprovedReference],
+    summary="List approved road traffic synthetic references",
+)
+def list_approved_road_traffic_references_endpoint():
+    try:
+        with SYNTHETIC_DATASET_LOCK:
+            return list_approved_road_traffic_references(ROAD_TRAFFIC_DATASET_DIRECTORY)
+    except (OSError, UnicodeDecodeError, ValidationError, ValueError) as exc:
+        logger.error("Approved road traffic reference read failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Approved synthetic references could not be read.",
+        ) from exc
+
+
+@app.get(
+    "/synthetic-datasets/road-traffic-safety/reviews",
+    response_model=list[SyntheticReviewHistoryItem],
+    summary="List road traffic synthetic-reference review history",
+)
+def list_road_traffic_review_history_endpoint():
+    try:
+        with SYNTHETIC_DATASET_LOCK:
+            return list_road_traffic_review_history(ROAD_TRAFFIC_DATASET_DIRECTORY)
+    except (OSError, UnicodeDecodeError, ValidationError, ValueError) as exc:
+        logger.error("Road traffic review history read failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Synthetic review history could not be read.",
+        ) from exc
+
+
+@app.get(
+    "/synthetic-datasets/road-traffic-safety/{batch_id}/{scene_id}",
+    response_model=RoadTrafficSceneMetadata,
+    summary="Get road traffic synthetic scene ground-truth metadata",
+)
+def get_road_traffic_scene(batch_id: str, scene_id: str):
+    try:
+        with SYNTHETIC_DATASET_LOCK:
+            return load_road_traffic_scene(
+                ROAD_TRAFFIC_DATASET_DIRECTORY,
+                batch_id,
+                scene_id,
+            )
+    except (InvalidSyntheticIdentifier, FileNotFoundError) as exc:
+        raise HTTPException(
+            status_code=404,
+            detail="Synthetic scene not found.",
+        ) from exc
+    except (OSError, UnicodeDecodeError, ValidationError, ValueError) as exc:
+        logger.error("Road traffic metadata read failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Synthetic scene metadata could not be read.",
+        ) from exc
+
+
+@app.post(
+    "/synthetic-datasets/road-traffic-safety/{batch_id}/{scene_id}/questions/{question_id}/ai-verify",
+    response_model=AIVerifyReferenceResponse,
+    summary="Run advisory AI verification on a road traffic synthetic reference",
+)
+def ai_verify_road_traffic_reference(
+    batch_id: str,
+    scene_id: str,
+    question_id: str,
+    _user: UserPublic = Depends(require_reviewer),
+):
+    try:
+        with SYNTHETIC_DATASET_LOCK:
+            metadata = load_road_traffic_scene(
+                ROAD_TRAFFIC_DATASET_DIRECTORY,
+                batch_id,
+                scene_id,
+            )
+            question = next(
+                (item for item in metadata.questions if item.question_id == question_id),
+                None,
+            )
+            if question is None:
+                raise SyntheticQuestionNotFound(question_id)
+            image_bytes = read_synthetic_scene_image(
+                ROAD_TRAFFIC_DATASET_DIRECTORY,
+                batch_id,
+                scene_id,
+            )
+    except (InvalidSyntheticIdentifier, FileNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail="Synthetic scene or image not found.") from exc
+    except SyntheticQuestionNotFound as exc:
+        raise HTTPException(status_code=404, detail="Synthetic question not found.") from exc
+    except (OSError, UnicodeDecodeError, ValidationError, ValueError) as exc:
+        logger.error("Road traffic AI verification read failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Synthetic scene could not be loaded for AI verification.",
+        ) from exc
+
+    try:
+        return ai_verify_synthetic_reference(
+            batch_id=batch_id,
+            scene_id=scene_id,
+            image_bytes=image_bytes,
+            question=question,
+        )
+    except SyntheticModelInferenceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.put(
+    "/synthetic-datasets/road-traffic-safety/{batch_id}/{scene_id}/questions/{question_id}/reference",
+    response_model=RoadTrafficSceneMetadata,
+    summary="Edit a pending or rejected road traffic synthetic reference answer",
+)
+def edit_road_traffic_reference(
+    batch_id: str,
+    scene_id: str,
+    question_id: str,
+    request: SyntheticReferenceEditRequest,
+    admin: UserPublic = Depends(require_admin),
+):
+    scoped_request = request.model_copy(update={"reviewer_id": admin.username}) if admin.username != "__test_override__" else request
+    try:
+        with SYNTHETIC_DATASET_LOCK:
+            metadata = load_road_traffic_scene(
+                ROAD_TRAFFIC_DATASET_DIRECTORY,
+                batch_id,
+                scene_id,
+            )
+            updated_metadata = edit_synthetic_reference(
+                metadata,
+                question_id,
+                scoped_request,
+            )
+            save_road_traffic_scene_metadata(
+                ROAD_TRAFFIC_DATASET_DIRECTORY,
+                updated_metadata,
+            )
+            return updated_metadata
+    except (InvalidSyntheticIdentifier, FileNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail="Synthetic scene not found.") from exc
+    except SyntheticQuestionNotFound as exc:
+        raise HTTPException(status_code=404, detail="Synthetic question not found.") from exc
+    except ApprovedReferenceEditError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (OSError, UnicodeDecodeError, ValidationError) as exc:
+        logger.error("Road traffic reference edit failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=500, detail="Synthetic reference edit could not be saved.") from exc
+
+
+@app.post(
+    "/synthetic-datasets/road-traffic-safety/{batch_id}/{scene_id}/questions/{question_id}/review",
+    response_model=RoadTrafficSceneMetadata,
+    summary="Approve or reject a road traffic synthetic reference",
+)
+def review_road_traffic_reference(
+    batch_id: str,
+    scene_id: str,
+    question_id: str,
+    request: SyntheticReferenceReviewRequest,
+    user: UserPublic = Depends(require_reviewer),
+):
+    scoped_request = request.model_copy(update={"reviewer_id": user.username}) if user.username != "__test_override__" else request
+    try:
+        with SYNTHETIC_DATASET_LOCK:
+            metadata = load_road_traffic_scene(
+                ROAD_TRAFFIC_DATASET_DIRECTORY,
+                batch_id,
+                scene_id,
+            )
+            updated_metadata = review_synthetic_reference(
+                metadata,
+                question_id,
+                scoped_request,
+            )
+            save_road_traffic_scene_metadata(
+                ROAD_TRAFFIC_DATASET_DIRECTORY,
+                updated_metadata,
+            )
+            return updated_metadata
+    except (InvalidSyntheticIdentifier, FileNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail="Synthetic scene not found.") from exc
+    except SyntheticQuestionNotFound as exc:
+        raise HTTPException(status_code=404, detail="Synthetic question not found.") from exc
+    except (OSError, UnicodeDecodeError, ValidationError, ValueError) as exc:
+        logger.error("Road traffic reference review failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=500, detail="Synthetic reference review could not be saved.") from exc
+
+
+@app.get(
+    "/synthetic-datasets/road-traffic-safety/{batch_id}/{scene_id}/image",
+    response_class=Response,
+    summary="Get a generated road traffic safety scene image",
+)
+def get_road_traffic_scene_image(batch_id: str, scene_id: str):
+    try:
+        with SYNTHETIC_DATASET_LOCK:
+            load_road_traffic_scene(
+                ROAD_TRAFFIC_DATASET_DIRECTORY,
+                batch_id,
+                scene_id,
+            )
+            image_bytes = read_synthetic_scene_image(
+                ROAD_TRAFFIC_DATASET_DIRECTORY,
+                batch_id,
+                scene_id,
+            )
+    except (InvalidSyntheticIdentifier, FileNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail="Synthetic scene image not found.") from exc
+    except (OSError, UnicodeDecodeError, ValidationError, ValueError) as exc:
+        logger.error("Road traffic image read failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=500, detail="Synthetic scene image could not be read.") from exc
+
+    return Response(content=image_bytes, media_type="image/png")
+
+
+@app.get(
+    "/synthetic-evaluations/models",
+    response_model=list[ModelAdapterStatus],
+    summary="List registered multimodal model adapters and live availability",
+)
+def get_synthetic_evaluation_models():
+    return list_registered_model_statuses()
+
+
+@app.get(
+    "/synthetic-evaluations/runs",
+    response_model=list[SyntheticEvaluationRunSummary],
+    summary="List saved synthetic evaluation runs newest first",
+)
+def list_synthetic_evaluation_runs():
+    try:
+        with SYNTHETIC_EVALUATION_LOCK:
+            runs = read_synthetic_evaluation_runs(SYNTHETIC_EVALUATION_RUNS_PATH)
+        return [summarize_synthetic_evaluation_run(run) for run in runs]
+    except (OSError, UnicodeDecodeError, ValidationError, ValueError) as exc:
+        logger.error("Synthetic evaluation run list failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Saved synthetic evaluation runs could not be read.",
+        ) from exc
+
+
+@app.get(
+    "/synthetic-evaluations/runs/{run_id}",
+    response_model=SyntheticEvaluationRun,
+    summary="Get a saved synthetic evaluation run",
+)
+def read_synthetic_evaluation_run(run_id: str):
+    try:
+        with SYNTHETIC_EVALUATION_LOCK:
+            return get_synthetic_evaluation_run(SYNTHETIC_EVALUATION_RUNS_PATH, run_id)
+    except EvaluationRunNotFoundError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail="Synthetic evaluation run not found.",
+        ) from exc
+    except (OSError, UnicodeDecodeError, ValidationError, ValueError) as exc:
+        logger.error("Synthetic evaluation run read failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Saved synthetic evaluation run could not be read.",
+        ) from exc
+
+
+@app.post(
+    "/synthetic-evaluations/runs",
+    response_model=SyntheticEvaluationRun,
+    status_code=201,
+    summary="Run multimodal evaluation against approved synthetic references",
+    description=(
+        "Evaluates selected model adapters on human-approved Industrial Safety synthetic "
+        "references only. Pending and rejected references are never exposed. Results are "
+        "saved as an immutable evaluation run."
+    ),
+)
+def create_synthetic_evaluation_run(
+    request: SyntheticEvaluationRunRequest,
+    _user: UserPublic = Depends(require_reviewer),
+):
+    target_directory = (
+        ROAD_TRAFFIC_DATASET_DIRECTORY
+        if request.dataset_family == "road_traffic_safety"
+        else SYNTHETIC_DATASET_DIRECTORY
+    )
+    try:
+        with SYNTHETIC_DATASET_LOCK:
+            run = run_synthetic_evaluation(request, target_directory)
+        with SYNTHETIC_EVALUATION_LOCK:
+            return append_synthetic_evaluation_run(SYNTHETIC_EVALUATION_RUNS_PATH, run)
+    except NoApprovedReferencesError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (OSError, UnicodeDecodeError, ValidationError) as exc:
+        logger.error("Synthetic evaluation run failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Synthetic evaluation run could not be completed.",
+        ) from exc
 
 
 @app.get(

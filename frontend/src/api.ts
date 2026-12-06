@@ -1,13 +1,34 @@
 import type {
+  AIVerifyReferenceResponse,
+  AuthStatusResponse,
+  AuthTokenResponse,
+  AuthUser,
   AutoAnalyzeResult,
   BenchmarkComparisonResponse,
   BenchmarkReport,
   BenchmarkSemanticEvaluationResponse,
+  CreateUserRequest,
   DatasetRecord,
   EvaluationResult,
+  LoginRequest,
+  ModelAdapterStatus,
   OllamaModelStatusResponse,
   ProvisionalEvaluationResponse,
   ProvisionalModelId,
+  SetupAdminRequest,
+  SyntheticApprovedReference,
+  SyntheticBatchResponse,
+  SyntheticEvaluationRun,
+  SyntheticEvaluationRunRequest,
+  SyntheticEvaluationRunSummary,
+  SyntheticGenerationRequest,
+  SyntheticImageFamilyId,
+  SyntheticReferenceEditRequest,
+  SyntheticReviewHistoryItem,
+  SyntheticReviewRequest,
+  SyntheticSceneMetadata,
+  SyntheticSceneSummary,
+  UpdateUserRequest,
 } from "./types";
 
 export const API_BASE_URL = (
@@ -29,10 +50,41 @@ function normalizeDatasetRecord(record: DatasetRecord): DatasetRecord {
   };
 }
 
+const AUTH_TOKEN_STORAGE_KEY = "visionloop_auth_token";
+
+export function getStoredAuthToken(): string | null {
+  try {
+    return window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredAuthToken(token: string | null): void {
+  try {
+    if (token) {
+      window.localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+    } else {
+      window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage failures in restricted contexts.
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getStoredAuthToken();
+  const headers = new Headers(init?.headers ?? {});
+  if (token && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
   let response: Response;
   try {
-    response = await fetch(`${API_BASE_URL}${path}`, init);
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      ...init,
+      headers,
+    });
   } catch {
     throw new Error(
       `Could not connect to the VisionLoop API at ${API_BASE_URL}. Start the backend and try again.`,
@@ -42,8 +94,19 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     let detail = `Request failed (${response.status}).`;
     try {
-      const body = (await response.json()) as { detail?: string };
-      if (body.detail) detail = body.detail;
+      const body = (await response.json()) as {
+        detail?: string | Array<{ msg?: string }>;
+      };
+      if (typeof body.detail === "string" && body.detail.trim()) {
+        detail = body.detail;
+      } else if (Array.isArray(body.detail) && body.detail.length > 0) {
+        const messages = body.detail
+          .map((item) => (typeof item?.msg === "string" ? item.msg : ""))
+          .filter(Boolean);
+        if (messages.length > 0) {
+          detail = messages.join("; ");
+        }
+      }
     } catch {
       // Keep the HTTP status message when the response is not JSON.
     }
@@ -66,6 +129,182 @@ export function evaluateBenchmarkSemantics() {
   return request<BenchmarkSemanticEvaluationResponse>(
     "/benchmark/comparison/semantic-evaluation",
     { method: "POST" },
+  );
+}
+
+function familyRouteSegment(familyId: SyntheticImageFamilyId = "industrial_safety") {
+  return familyId === "road_traffic_safety"
+    ? "road-traffic-safety"
+    : "industrial-safety";
+}
+
+export function getSyntheticScenes(
+  familyId: SyntheticImageFamilyId = "industrial_safety",
+) {
+  return request<SyntheticSceneSummary[]>(
+    `/synthetic-datasets/${familyRouteSegment(familyId)}/scenes`,
+  );
+}
+
+export function generateSyntheticDataset(
+  payload: SyntheticGenerationRequest,
+  familyId: SyntheticImageFamilyId = "industrial_safety",
+) {
+  return request<SyntheticBatchResponse>(
+    `/synthetic-datasets/${familyRouteSegment(familyId)}/generate`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function getSyntheticScene(
+  batchId: string,
+  sceneId: string,
+  familyId: SyntheticImageFamilyId = "industrial_safety",
+) {
+  return request<SyntheticSceneMetadata>(
+    `/synthetic-datasets/${familyRouteSegment(familyId)}/${encodeURIComponent(batchId)}/${encodeURIComponent(sceneId)}`,
+  );
+}
+
+export function getSyntheticSceneImageUrl(
+  batchId: string,
+  sceneId: string,
+  familyId: SyntheticImageFamilyId = "industrial_safety",
+) {
+  return `${API_BASE_URL}/synthetic-datasets/${familyRouteSegment(familyId)}/${encodeURIComponent(batchId)}/${encodeURIComponent(sceneId)}/image`;
+}
+
+export function reviewSyntheticReference(
+  batchId: string,
+  sceneId: string,
+  questionId: string,
+  review: SyntheticReviewRequest,
+  familyId: SyntheticImageFamilyId = "industrial_safety",
+) {
+  return request<SyntheticSceneMetadata>(
+    `/synthetic-datasets/${familyRouteSegment(familyId)}/${encodeURIComponent(batchId)}/${encodeURIComponent(sceneId)}/questions/${encodeURIComponent(questionId)}/review`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(review),
+    },
+  );
+}
+
+export function editSyntheticReference(
+  batchId: string,
+  sceneId: string,
+  questionId: string,
+  payload: SyntheticReferenceEditRequest,
+  familyId: SyntheticImageFamilyId = "industrial_safety",
+) {
+  return request<SyntheticSceneMetadata>(
+    `/synthetic-datasets/${familyRouteSegment(familyId)}/${encodeURIComponent(batchId)}/${encodeURIComponent(sceneId)}/questions/${encodeURIComponent(questionId)}/reference`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function getSyntheticReviewHistory(
+  familyId: SyntheticImageFamilyId = "industrial_safety",
+) {
+  return request<SyntheticReviewHistoryItem[]>(
+    `/synthetic-datasets/${familyRouteSegment(familyId)}/reviews`,
+  );
+}
+
+export function getApprovedSyntheticReferences(
+  familyId: SyntheticImageFamilyId = "industrial_safety",
+) {
+  return request<SyntheticApprovedReference[]>(
+    `/synthetic-datasets/${familyRouteSegment(familyId)}/approved-references`,
+  );
+}
+
+export function getSyntheticEvaluationModels() {
+  return request<ModelAdapterStatus[]>("/synthetic-evaluations/models");
+}
+
+export function getSyntheticEvaluationRuns() {
+  return request<SyntheticEvaluationRunSummary[]>("/synthetic-evaluations/runs");
+}
+
+export function getSyntheticEvaluationRun(runId: string) {
+  return request<SyntheticEvaluationRun>(
+    `/synthetic-evaluations/runs/${encodeURIComponent(runId)}`,
+  );
+}
+
+export function runSyntheticEvaluation(payload: SyntheticEvaluationRunRequest) {
+  return request<SyntheticEvaluationRun>("/synthetic-evaluations/runs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function getAuthStatus() {
+  return request<AuthStatusResponse>("/auth/status");
+}
+
+export function setupInitialAdmin(payload: SetupAdminRequest) {
+  return request<AuthTokenResponse>("/auth/setup-admin", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function loginUser(payload: LoginRequest) {
+  return request<AuthTokenResponse>("/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function logoutUser() {
+  return request<{ status: string }>("/auth/logout", { method: "POST" });
+}
+
+export function getAuthUsers() {
+  return request<AuthUser[]>("/auth/users");
+}
+
+export function createAuthUser(payload: CreateUserRequest) {
+  return request<AuthUser>("/auth/users", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateAuthUser(username: string, payload: UpdateUserRequest) {
+  return request<AuthUser>(`/auth/users/${encodeURIComponent(username)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function aiVerifySyntheticReference(
+  batchId: string,
+  sceneId: string,
+  questionId: string,
+  familyId: SyntheticImageFamilyId = "industrial_safety",
+) {
+  return request<AIVerifyReferenceResponse>(
+    `/synthetic-datasets/${familyRouteSegment(familyId)}/${encodeURIComponent(batchId)}/${encodeURIComponent(sceneId)}/questions/${encodeURIComponent(questionId)}/ai-verify`,
+    {
+      method: "POST",
+    },
   );
 }
 

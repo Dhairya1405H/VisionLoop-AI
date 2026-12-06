@@ -28,3 +28,9 @@ frontend/*.tsbuildinfo
 backend/uploads/
 backend/ground_truth_dataset.json
 backend/evaluation_results.json
+backend/data/synthetic_industrial_safety/
+backend/data/users.json
+backend/data/sessions.json
+backend/data/synthetic_evaluation_runs.json
+backend/data/synthetic_road_traffic_safety/
+exports/

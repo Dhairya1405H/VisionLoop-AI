@@ -129,9 +129,24 @@ All routes below are implemented by `backend/main.py`. Request and response sche
 | `POST` | `/evaluate/{image_id}` | Evaluate stored AI answers against verified references and save the result. |
 | `POST` | `/evaluate-model-answers/{image_id}` | Evaluate submitted model answers against verified references and save the result. |
 | `POST` | `/evaluate-provisional/{image_id}` | Run provisional evaluations against AI-proposed references for requested local models. |
+| `POST` | `/synthetic-datasets/industrial-safety/generate` | Generate seeded Pillow factory scenes with per-image JSON ground truth, questions, and exact reference answers. |
+| `GET` | `/synthetic-datasets/industrial-safety/scenes` | List synthetic scenes with family context and pending/approved/rejected counts. |
+| `GET` | `/synthetic-datasets/industrial-safety/{batch_id}/{scene_id}` | Read generated scene metadata and its deterministic reference questions. |
+| `GET` | `/synthetic-datasets/industrial-safety/{batch_id}/{scene_id}/image` | Serve a generated industrial safety scene as PNG. |
+| `POST` | `/synthetic-datasets/industrial-safety/{batch_id}/{scene_id}/questions/{question_id}/review` | Record an append-only human approval or rejection with reviewer, timestamp, notes, and evidence acknowledgement. |
+| `GET` | `/synthetic-datasets/industrial-safety/approved-references` | Return only references whose latest review decision is approved. |
+| `GET` | `/synthetic-datasets/industrial-safety/reviews` | View the complete synthetic-reference review history. |
 | `GET` | `/models/status` | Check whether the configured Ollama model names are installed. |
 | `GET` | `/evaluations/{image_id}` | Return saved evaluations newest first; responds with `404` when none exist. |
 | `GET` | `/benchmark/report` | Read the saved benchmark report JSON. |
+
+### Synthetic industrial safety dataset
+
+`POST /synthetic-datasets/industrial-safety/generate` accepts `{"count": 5, "seed": 2026}` by default. Repeating the same request produces identical PNG and JSON files. To specify exact object counts, positions, equipment, and visibility, provide one `scene_specs` entry per scene; each entry has `workers`, `fire_extinguishers`, and `hazards` arrays, and empty arrays mean those objects are absent. Generated batches are saved under `backend/data/synthetic_industrial_safety/` and are kept separate from the existing reviewed dataset and evaluation history.
+
+The formal image family is **Industrial Safety & Equipment Inspection**, with the application scenario “Workplace safety audits and equipment inspection.” Scene metadata includes the family, scene type, safety context, image hash, and generation seed. Every question carries evidence-object visibility and provenance. Phase 1 metadata is read compatibly as pending and is only rewritten when a review is submitted.
+
+New references start **Pending**. A reviewer must provide an identifier and meaningful notes; approval additionally requires an explicit evidence-check acknowledgement. Rejection notes are retained as the rejection reason, and every later decision is appended to review history. The approved-references endpoint is the only synthetic reference feed intended for benchmark evaluation; it never includes pending or rejected answers. This review workflow is isolated from the existing dataset and evaluation history. Reviewer identifiers are user-submitted labels; the current local application does not authenticate reviewer identity.
 
 ## Model availability
 
@@ -159,6 +174,8 @@ From the repository root, run the backend's `unittest` suites using the project 
 ```powershell
 .\venv\Scripts\python.exe -m unittest backend.test_benchmark_report backend.test_model_answer_evaluation backend.test_dataset_reference_workflow
 ```
+
+The synthetic generator and human-review workflow tests are in `backend.test_synthetic_image_generation`.
 
 Build the frontend from its directory:
 
